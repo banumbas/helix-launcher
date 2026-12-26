@@ -1,11 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Collections.Specialized;
-using System.Reactive.Linq;
+using System.Linq;
+using Avalonia.Threading;
+using Microsoft.Toolkit.Mvvm.ComponentModel;
 using Microsoft.Toolkit.Mvvm.Messaging;
-using ReactiveUI;
-using ReactiveUI.Fody.Helpers;
 using Splat;
 using SS14.Launcher.Localization;
 using SS14.Launcher.Models.Data;
@@ -14,25 +13,37 @@ using SS14.Launcher.Utility;
 
 namespace SS14.Launcher.ViewModels.MainWindowTabs;
 
-public class ServerListTabViewModel : MainWindowTabViewModel
+public partial class ServerListTabViewModel : MainWindowTabViewModel
 {
     private readonly LocalizationManager _loc = LocalizationManager.Instance;
     private readonly MainWindowViewModel _windowVm;
     private readonly ServerListCache _serverListCache;
 
-    public ObservableCollection<ServerEntryViewModel> SearchedServers { get; } = new();
+    public ObservableList<ServerEntryViewModel> SearchedServers { get; } = [];
+    private readonly Dictionary<string, ServerEntryViewModel> _serverViewModels = new();
 
     private string? _searchString;
+    private readonly DispatcherTimer _searchThrottle = new() { Interval = TimeSpan.FromMilliseconds(200) };
 
     public override string Name => _loc.GetString("tab-servers-title");
 
     public string? SearchString
     {
         get => _searchString;
-        set => this.RaiseAndSetIfChanged(ref _searchString, value);
-    }
+        set
+        {
+            if (_searchString == value)
+                return;
 
-    private const int throttleMs = 200;
+            OnPropertyChanging();
+            _searchString = value;
+            OnPropertyChanged();
+
+            // Search string was changed, stop a potential old throttle timer and restart it
+            _searchThrottle.Stop();
+            _searchThrottle.Start();
+        }
+    }
 
     public bool SpinnerVisible => _serverListCache.Status < RefreshListStatus.Updated;
     // Helix-Start
@@ -40,6 +51,8 @@ public class ServerListTabViewModel : MainWindowTabViewModel
     public bool ShowModeColumn => _windowVm.Cfg.GetCVar(CVars.ServerListShowMode);
     public bool ShowPingColumn => _windowVm.Cfg.GetCVar(CVars.ServerListShowPing);
     // Helix-End
+
+    public bool RefreshEnabled => _serverListCache.Status != RefreshListStatus.UpdatingMaster;
 
     public string ListText
     {
@@ -49,9 +62,9 @@ public class ServerListTabViewModel : MainWindowTabViewModel
             switch (status)
             {
                 case RefreshListStatus.Error:
-                    return _loc.GetString("tab-servers-list-status-error");
+                    return WithErrorCode(_loc.GetString("tab-servers-list-status-error"));
                 case RefreshListStatus.PartialError:
-                    return _loc.GetString("tab-servers-list-status-partial-error");
+                    return WithErrorCode(_loc.GetString("tab-servers-list-status-partial-error"));
                 case RefreshListStatus.UpdatingMaster:
                     return _loc.GetString("tab-servers-list-status-updating-master");
                 case RefreshListStatus.NotUpdated:
@@ -69,7 +82,15 @@ public class ServerListTabViewModel : MainWindowTabViewModel
         }
     }
 
-    [Reactive] public bool FiltersVisible { get; set; }
+    private string WithErrorCode(string text)
+    {
+        if (_serverListCache.FailureCode is not { } code)
+            return text;
+
+        return text + "\n" + _loc.GetString("error-code-label", ("code", code.ToString()));
+    }
+
+    [ObservableProperty] private bool _filtersVisible;
 
     public ServerListFiltersViewModel Filters { get; }
 
@@ -91,18 +112,21 @@ public class ServerListTabViewModel : MainWindowTabViewModel
             switch (args.PropertyName)
             {
                 case nameof(ServerListCache.Status):
-                    this.RaisePropertyChanged(nameof(ListText));
-                    this.RaisePropertyChanged(nameof(SpinnerVisible));
+                    OnPropertyChanged(nameof(ListText));
+                    OnPropertyChanged(nameof(SpinnerVisible));
+                    OnPropertyChanged(nameof(RefreshEnabled));
                     break;
             }
         };
 
-        _loc.LanguageSwitched += () => Filters.UpdatePresentFilters(_serverListCache.AllServers);
+        _searchThrottle.Tick += (_, _) =>
+        {
+            // Interval since last search string change has passed, stop the timer and update the list
+            _searchThrottle.Stop();
+            UpdateSearchedList();
+        };
 
-        this.WhenAnyValue(x => x.SearchString)
-            .Throttle(TimeSpan.FromMilliseconds(throttleMs), RxApp.MainThreadScheduler)
-            .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(_ => UpdateSearchedList());
+        _loc.LanguageSwitched += () => Filters.UpdatePresentFilters(_serverListCache.AllServers);
     }
 
     private void FiltersOnFiltersUpdated()
@@ -117,6 +141,9 @@ public class ServerListTabViewModel : MainWindowTabViewModel
 
     public void RefreshPressed()
     {
+        if (!RefreshEnabled)
+            return;
+
         _serverListCache.RequestRefresh();
     }
 
@@ -128,14 +155,17 @@ public class ServerListTabViewModel : MainWindowTabViewModel
     // Helix-Start
     private void RaiseServerListDisplayPropertiesChanged()
     {
-        this.RaisePropertyChanged(nameof(ShowMapColumn));
-        this.RaisePropertyChanged(nameof(ShowModeColumn));
-        this.RaisePropertyChanged(nameof(ShowPingColumn));
+        OnPropertyChanged(nameof(ShowMapColumn));
+        OnPropertyChanged(nameof(ShowModeColumn));
+        OnPropertyChanged(nameof(ShowPingColumn));
     }
     // Helix-End
 
-    private void ServerListUpdated(object? sender, NotifyCollectionChangedEventArgs notifyCollectionChangedEventArgs)
+    private void ServerListUpdated(object? sender, NotifyCollectionChangedEventArgs args)
     {
+        if (args.Action == NotifyCollectionChangedAction.Reset)
+            _serverViewModels.Clear();
+
         Filters.UpdatePresentFilters(_serverListCache.AllServers);
 
         UpdateSearchedList();
@@ -157,13 +187,21 @@ public class ServerListTabViewModel : MainWindowTabViewModel
 
         sortList.Sort(ServerSortComparer.Instance);
 
-        SearchedServers.Clear();
+        var searchedServers = new List<ServerEntryViewModel>(sortList.Count);
         foreach (var server in sortList)
         {
-            var vm = new ServerEntryViewModel(_windowVm, server, _serverListCache, _windowVm.Cfg);
-            SearchedServers.Add(vm);
+            if (!_serverViewModels.TryGetValue(server.Address, out var vm))
+            {
+                vm = new ServerEntryViewModel(_windowVm, server, _serverListCache, _windowVm.Cfg);
+                _serverViewModels.Add(server.Address, vm);
+            }
+
+            searchedServers.Add(vm);
         }
 
+        SearchedServers.SetItems(searchedServers);
+
+        // Helix-Start
         for (var i = 0; i < Math.Min(12, SearchedServers.Count); i++)
         {
             var cacheData = SearchedServers[i].CacheData;
@@ -175,8 +213,9 @@ public class ServerListTabViewModel : MainWindowTabViewModel
 
             ((IServerSource)_serverListCache).UpdateInfoFor(cacheData);
         }
+        // Helix-End
 
-        this.RaisePropertyChanged(nameof(ListText));
+        OnPropertyChanged(nameof(ListText));
     }
 
     private bool DoesSearchMatch(ServerStatusData data)

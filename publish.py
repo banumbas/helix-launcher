@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 
 import argparse
-import os
-import subprocess
-import shutil
 import glob
+import os
+import shutil
+import subprocess
 
-from download_net_runtime import update_netcore_runtime, PLATFORM_WINDOWS, PLATFORM_WINDOWS_ARM64, PLATFORM_LINUX, PLATFORM_LINUX_ARM64, PLATFORM_MACOS, PLATFORM_MACOS_ARM64
+from download_net_runtime import (
+    PLATFORM_LINUX,
+    PLATFORM_LINUX_ARM64,
+    PLATFORM_MACOS,
+    PLATFORM_MACOS_ARM64,
+    PLATFORM_WINDOWS,
+    PLATFORM_WINDOWS_ARM64,
+    update_netcore_runtime,
+)
 from exe_set_subsystem import set_subsystem
 
 TFM = "net10.0"
@@ -54,10 +62,10 @@ def publish_windows(x64_only: bool):
         safe_set_subsystem(f"SS14.Launcher/bin/Release/{TFM}/win-arm64/publish/SS14.Launcher.exe")
         safe_set_subsystem(f"SS14.Loader/bin/Release/{TFM}/win-arm64/publish/SS14.Loader.exe")
 
-    os.makedirs("bin/publish/Windows/bin_x64/loader", exist_ok=True)
+    os.makedirs("bin/publish/Windows/bin_x64", exist_ok=True)
     os.makedirs("bin/publish/Windows/dotnet_x64", exist_ok=True)
     if not x64_only:
-        os.makedirs("bin/publish/Windows/bin_arm64/loader", exist_ok=True)
+        os.makedirs("bin/publish/Windows/bin_arm64", exist_ok=True)
         os.makedirs("bin/publish/Windows/dotnet_arm64", exist_ok=True)
 
     bootstrap_path = f"SS14.Launcher.Bootstrap/bin/Release/{TFM}-windows/win-x64/publish/Space Station 14 Launcher.exe"
@@ -69,12 +77,12 @@ def publish_windows(x64_only: bool):
 
     shutil.copytree("Dependencies/dotnet/windows", "bin/publish/Windows/dotnet_x64", dirs_exist_ok=True)
     shutil.copytree(f"SS14.Launcher/bin/Release/{TFM}/win-x64/publish", "bin/publish/Windows/bin_x64", dirs_exist_ok=True)
-    shutil.copytree(f"SS14.Loader/bin/Release/{TFM}/win-x64/publish", "bin/publish/Windows/bin_x64/loader", dirs_exist_ok=True)
+    shutil.copytree(f"SS14.Loader/bin/Release/{TFM}/win-x64/publish", "bin/publish/Windows/bin_x64", dirs_exist_ok=True)
 
     if not x64_only:
         shutil.copytree("Dependencies/dotnet/windows-arm64", "bin/publish/Windows/dotnet_arm64", dirs_exist_ok=True)
         shutil.copytree(f"SS14.Launcher/bin/Release/{TFM}/win-arm64/publish", "bin/publish/Windows/bin_arm64", dirs_exist_ok=True)
-        shutil.copytree(f"SS14.Loader/bin/Release/{TFM}/win-arm64/publish", "bin/publish/Windows/bin_arm64/loader", dirs_exist_ok=True)
+        shutil.copytree(f"SS14.Loader/bin/Release/{TFM}/win-arm64/publish", "bin/publish/Windows/bin_arm64", dirs_exist_ok=True)
 
     shutil.make_archive("SS14.Launcher_Windows", "zip", "bin/publish/Windows")
 
@@ -94,23 +102,24 @@ def publish_linux(x64_only: bool):
         dotnet_publish("SS14.Launcher/SS14.Launcher.csproj", "linux-arm64", False, "/p:FullRelease=True", "/p:RobustILLink=true")
         dotnet_publish("SS14.Loader/SS14.Loader.csproj", "linux-arm64", False, "/p:FullRelease=True", "/p:RobustILLink=true")
 
-    os.makedirs("bin/publish/Linux/bin_x64/loader", exist_ok=True)
+    os.makedirs("bin/publish/Linux/bin_x64", exist_ok=True)
     os.makedirs("bin/publish/Linux/dotnet_x64", exist_ok=True)
     if not x64_only:
-        os.makedirs("bin/publish/Linux/bin_arm64/loader", exist_ok=True)
+        os.makedirs("bin/publish/Linux/bin_arm64", exist_ok=True)
         os.makedirs("bin/publish/Linux/dotnet_arm64", exist_ok=True)
 
     shutil.copytree("Dependencies/dotnet/linux", "bin/publish/Linux/dotnet_x64", dirs_exist_ok=True)
     shutil.copytree(f"SS14.Launcher/bin/Release/{TFM}/linux-x64/publish", "bin/publish/Linux/bin_x64", dirs_exist_ok=True)
-    shutil.copytree(f"SS14.Loader/bin/Release/{TFM}/linux-x64/publish", "bin/publish/Linux/bin_x64/loader", dirs_exist_ok=True)
+    shutil.copytree(f"SS14.Loader/bin/Release/{TFM}/linux-x64/publish", "bin/publish/Linux/bin_x64", dirs_exist_ok=True)
 
     if not x64_only:
         shutil.copytree("Dependencies/dotnet/linux-arm64", "bin/publish/Linux/dotnet_arm64", dirs_exist_ok=True)
         shutil.copytree(f"SS14.Launcher/bin/Release/{TFM}/linux-arm64/publish", "bin/publish/Linux/bin_arm64", dirs_exist_ok=True)
-        shutil.copytree(f"SS14.Loader/bin/Release/{TFM}/linux-arm64/publish", "bin/publish/Linux/bin_arm64/loader", dirs_exist_ok=True)
+        shutil.copytree(f"SS14.Loader/bin/Release/{TFM}/linux-arm64/publish", "bin/publish/Linux/bin_arm64", dirs_exist_ok=True)
 
     shutil.copyfile("PublishFiles/SS14.Launcher", "bin/publish/Linux/SS14.Launcher")
     shutil.copyfile("PublishFiles/SS14.desktop", "bin/publish/Linux/SS14.desktop")
+    shutil.copyfile("SS14.Launcher/Assets/icon.ico", "bin/publish/Linux/SS14.ico")
 
     shutil.make_archive("SS14.Launcher_Linux", "zip", "bin/publish/Linux")
 

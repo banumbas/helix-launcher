@@ -21,14 +21,15 @@
   <DockPanel LastChildFill="True">
     <DockPanel DockPanel.Dock="Bottom" Margin="4 4 4 0" Height="32">
       <Button DockPanel.Dock="Right" Command="{Binding RefreshPressed}"
+              IsEnabled="{Binding RefreshEnabled}"
               Classes="OpenLeft" ToolTip.Tip="{loc:Loc tab-servers-refresh}">
         <views:IconLabel Icon="{DynamicResource ButtonIcon-refresh}" Height="20" Width="20" />
       </Button>
       <ToggleButton DockPanel.Dock="Right" IsChecked="{Binding FiltersVisible}" Classes="OpenRight"
                     Content="{Binding Filters.FiltersText}" />
       <TextBox DockPanel.Dock="Right" Text="{Binding SearchString, Mode=TwoWay}"
-               Watermark="{loc:Loc tab-servers-search-watermark}"
-               UseFloatingWatermark="False"
+               PlaceholderText="{loc:Loc tab-servers-search-watermark}"
+               UseFloatingPlaceholder="False"
                Margin="0 0 8 0" />
     </DockPanel>
 

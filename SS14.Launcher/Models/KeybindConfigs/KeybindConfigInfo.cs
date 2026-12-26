@@ -1,9 +1,9 @@
 using System.IO;
-using ReactiveUI;
+using Microsoft.Toolkit.Mvvm.ComponentModel;
 
 namespace SS14.Launcher.Models.KeybindConfigs;
 
-public sealed class KeybindConfigInfo : ReactiveObject
+public sealed class KeybindConfigInfo : ObservableObject
 {
     private bool _selected;
 
@@ -22,6 +22,6 @@ public sealed class KeybindConfigInfo : ReactiveObject
     public bool Selected
     {
         get => _selected;
-        set => this.RaiseAndSetIfChanged(ref _selected, value);
+        set => SetProperty(ref _selected, value);
     }
 }

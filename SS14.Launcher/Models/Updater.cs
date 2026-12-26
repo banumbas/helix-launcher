@@ -14,10 +14,10 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using Dapper;
 using Microsoft.Data.Sqlite;
-using ReactiveUI;
-using ReactiveUI.Fody.Helpers;
+using Microsoft.Toolkit.Mvvm.ComponentModel;
 using Serilog;
 using Splat;
+using SS14.Launcher.Errors;
 using SS14.Launcher.Models.ContentManagement;
 using SS14.Launcher.Models.Data;
 using SS14.Launcher.Models.EngineManager;
@@ -27,7 +27,7 @@ using YamlDotNet.Serialization.NamingConventions;
 
 namespace SS14.Launcher.Models;
 
-public sealed partial class Updater : ReactiveObject
+public sealed partial class Updater : ObservableObject
 {
     private const int ManifestDownloadProtocolVersion = 1;
 
@@ -44,6 +44,8 @@ public sealed partial class Updater : ReactiveObject
     private readonly IEngineManager _engineManager;
     private readonly HttpClient _http;
     private bool _updating;
+    private CancellationTokenSource? _backgroundCancel;
+    private TaskCompletionSource? _backgroundDone;
 
     public Updater()
     {
@@ -53,11 +55,22 @@ public sealed partial class Updater : ReactiveObject
     }
 
     // Note: these get updated from different threads. Observe responsibly.
-    [Reactive] public UpdateStatus Status { get; private set; }
-    [Reactive] public (long downloaded, long total, ProgressUnit unit)? Progress { get; private set; }
-    [Reactive] public long? Speed { get; private set; }
+    [ObservableProperty] private UpdateStatus _status;
+    [ObservableProperty] private (long downloaded, long total, ProgressUnit unit)? _progress;
+    [ObservableProperty] private long? _speed;
+    [ObservableProperty] private long? _progressBytes;
+    /// <summary>
+    /// Whether an update is currently running in the background, not because of a launch.
+    /// </summary>
+    [ObservableProperty] private bool _isBackgroundUpdating;
 
     public Exception? UpdateException;
+
+    /// <summary>
+    /// The error code describing <see cref="UpdateException"/>, or null if there is none.
+    /// </summary>
+    public ErrorCode? UpdateErrorCode
+        => UpdateException is { } e ? ErrorClassifier.Classify(e, ErrorCodes.UpdUnexpected) : null;
 
     public async Task<ContentLaunchInfo?> RunUpdateForLaunchAsync(
         ServerBuildInformation buildInformation,
@@ -75,11 +88,64 @@ public sealed partial class Updater : ReactiveObject
         return await GuardUpdateAsync(() => InstallContentBundle(archive, zipHash, metadata, cancel));
     }
 
-    private async Task<T?> GuardUpdateAsync<T>(Func<Task<T>> func) where T : class
+    /// <summary>
+    /// Runs an update without a launch waiting on it, such as pre-downloading.
+    /// Does nothing if another update is running, and is cancelled if a launch update starts.
+    /// </summary>
+    public async Task<bool> RunBackgroundUpdateAsync(
+        ServerBuildInformation buildInformation,
+        CancellationToken cancel = default)
     {
         if (_updating)
+            return false;
+
+        _updating = true;
+        IsBackgroundUpdating = true;
+        var previousStatus = Status;
+        _backgroundCancel = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        _backgroundDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
         {
-            throw new InvalidOperationException("Update already in progress.");
+            await RunUpdate(buildInformation, _backgroundCancel.Token);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Debug("Background update was cancelled");
+            return false;
+        }
+        catch (Exception e)
+        {
+            Log.Warning(e, "Exception while running background update");
+            return false;
+        }
+        finally
+        {
+            Progress = null;
+            Speed = null;
+            Status = previousStatus;
+            IsBackgroundUpdating = false;
+            _backgroundCancel.Dispose();
+            _backgroundCancel = null;
+            _updating = false;
+            _backgroundDone.SetResult();
+            _backgroundDone = null;
+        }
+    }
+
+    private async Task<T?> GuardUpdateAsync<T>(Func<Task<T>> func) where T : class
+    {
+        // A launch takes priority over a background update
+        if (_backgroundDone is { } backgroundDone)
+        {
+            _backgroundCancel?.Cancel();
+            await backgroundDone.Task;
+        }
+
+        if (_updating)
+        {
+            throw new UpdateException("Update already in progress.", ErrorCodes.UpdAlreadyRunning);
         }
 
         _updating = true;
@@ -91,7 +157,7 @@ public sealed partial class Updater : ReactiveObject
             Status = UpdateStatus.Ready;
             return ret;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException e) when (!ErrorClassifier.IsTimeout(e))
         {
             throw;
         }
@@ -99,11 +165,12 @@ public sealed partial class Updater : ReactiveObject
         {
             Status = UpdateStatus.Error;
             UpdateException = e;
-            Log.Error(e, "Exception while trying to run updates");
+            Log.Error(e, "Exception while trying to run updates ({ErrorCode})", UpdateErrorCode);
         }
         finally
         {
             Progress = null;
+            ProgressBytes = null;
             Speed = null;
             _updating = false;
         }
@@ -271,27 +338,50 @@ public sealed partial class Updater : ReactiveObject
                 "SELECT ModuleName, moduleVersion FROM ContentEngineDependency WHERE VersionId = @Version",
                 new { Version = versionRowId }).ToArray();
 
+            var robustIndex = Array.FindIndex(modules, m => m.Item1 == "Robust");
+            if (robustIndex < 0)
+                throw new UpdateException("Content version has no engine dependency!", ErrorCodes.UpdNoEngineDependency);
+
+            // Engine version may change here due to manifest version redirects.
+            var engineVersion = await InstallEngineVersionIfMissing(modules[robustIndex].Item2, cancel);
+            modules[robustIndex] = ("Robust", engineVersion);
+
             for (var index = 0; index < modules.Length; index++)
             {
-                var (name, version) = modules[index];
-                if (name == "Robust")
-                {
-                    // Engine version may change here due to manifest version redirects.
-                    var newEngineVersion = await InstallEngineVersionIfMissing(version, cancel);
-                    modules[index] = (name, newEngineVersion);
-                }
-                else
-                {
-                    Status = UpdateStatus.DownloadingEngineModules;
+                if (index == robustIndex)
+                    continue;
 
-                    var manifest = await moduleManifest.Value;
-                    await _engineManager.DownloadModuleIfNecessary(
+                var (name, storedVersion) = modules[index];
+
+                Status = UpdateStatus.DownloadingEngineModules;
+
+                var manifest = await moduleManifest.Value;
+
+                // Re-resolve every launch so stale data isn't reused
+                var version = IEngineManager.ResolveEngineModuleVersion(manifest, name, engineVersion);
+                modules[index] = (name, version);
+
+                if (version != storedVersion)
+                {
+                    Log.Information(
+                        "Module {ModuleName} resolved to {ModuleVersion}, was {OldModuleVersion}",
                         name,
                         version,
-                        manifest,
-                        DownloadProgressCallback,
-                        cancel);
+                        storedVersion);
+
+                    // Engine culling keeps whatever versions are in this table, this stops it from deleting what we just installed
+                    con.Execute(
+                        @"UPDATE ContentEngineDependency SET ModuleVersion = @ModVersion
+                            WHERE VersionId = @Version AND ModuleName = @ModName",
+                        new { Version = versionRowId, ModName = name, ModVersion = version });
                 }
+
+                await _engineManager.DownloadModuleIfNecessary(
+                    name,
+                    version,
+                    manifest,
+                    DownloadProgressCallback,
+                    cancel);
             }
         }
 
@@ -379,10 +469,10 @@ public sealed partial class Updater : ReactiveObject
         if (anythingRemoved)
         {
             var rows = con.Execute("""
-                DELETE FROM Content
-                WHERE Id NOT IN (SELECT ContentId FROM ContentManifest)
-                    AND Id NOT IN (SELECT ContentId FROM InterruptedDownloadContent)
-                """);
+                                   DELETE FROM Content
+                                   WHERE Id NOT IN (SELECT ContentId FROM ContentManifest)
+                                       AND Id NOT IN (SELECT ContentId FROM InterruptedDownloadContent)
+                                   """);
             Log.Debug("Culled {RowsCulled} orphaned content blobs", rows);
         }
 
@@ -528,17 +618,17 @@ public sealed partial class Updater : ReactiveObject
     private static void SaveInterruptedDownload(SqliteConnection con, TransactedDownloadState state)
     {
         var interruptedId = con.ExecuteScalar<long>("""
-            INSERT INTO InterruptedDownload (Added)
-            VALUES (datetime('now'))
-            RETURNING Id
-            """);
+                                                    INSERT INTO InterruptedDownload (Added)
+                                                    VALUES (datetime('now'))
+                                                    RETURNING Id
+                                                    """);
 
         foreach (var contentId in state.DownloadedContentEntries)
         {
             con.Execute("""
-                INSERT INTO InterruptedDownloadContent(InterruptedDownloadId, ContentId)
-                VALUES (@DownloadId, @ContentId)
-                """,
+                        INSERT INTO InterruptedDownloadContent(InterruptedDownloadId, ContentId)
+                        VALUES (@DownloadId, @ContentId)
+                        """,
                 new { DownloadId = interruptedId, ContentId = contentId });
         }
     }
@@ -632,7 +722,7 @@ public sealed partial class Updater : ReactiveObject
 
                         con.Execute(@"
                                 INSERT INTO ContentEngineDependency(VersionId, ModuleName, ModuleVersion)
-                                VALUES (@Version, @ModName, @EngineVersion)",
+                                VALUES (@Version, @ModName, @ModVersion)",
                             new
                             {
                                 Version = versionId,
@@ -714,7 +804,7 @@ public sealed partial class Updater : ReactiveObject
         }
         else
         {
-            throw new InvalidOperationException("No download information provided at all!");
+            throw new UpdateException("No download information provided at all!", ErrorCodes.UpdNoDownloadInfo);
         }
 
         Log.Debug("Manifest hash: {ManifestHash}", Convert.ToHexString(manifestHash));

@@ -11,7 +11,6 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Data.Converters;
 using Avalonia.Media;
 using Microsoft.Toolkit.Mvvm.Messaging;
-using ReactiveUI;
 using Splat;
 using SS14.Launcher.Localization;
 using SS14.Launcher.Models.ContentManagement;
@@ -95,7 +94,7 @@ public partial class OptionsTabViewModel : MainWindowTabViewModel
             Cfg.SetCVar(CVars.ThemeFont, value.Descriptor);
             Cfg.CommitConfig();
             if (Application.Current != null) AppThemeManager.ApplyFont(Application.Current, value.Descriptor);
-            this.RaisePropertyChanged(nameof(SelectedThemeFont));
+            OnPropertyChanged(nameof(SelectedThemeFont));
         }
     }
 
@@ -106,7 +105,7 @@ public partial class OptionsTabViewModel : MainWindowTabViewModel
         Cfg.CommitConfig();
         if (Application.Current != null) AppThemeManager.ApplyFont(Application.Current, descriptor);
         _selectedThemeFont = null;
-        this.RaisePropertyChanged(nameof(SelectedThemeFont));
+        OnPropertyChanged(nameof(SelectedThemeFont));
     }
 
     public LauncherTheme SelectedTheme
@@ -117,15 +116,15 @@ public partial class OptionsTabViewModel : MainWindowTabViewModel
             Cfg.SetCVar(CVars.Theme, (int)value);
             Cfg.CommitConfig();
             ApplyTheme();
-            this.RaisePropertyChanged(nameof(SelectedTheme));
-            this.RaisePropertyChanged(nameof(IsCustomThemeSelected));
+            OnPropertyChanged(nameof(SelectedTheme));
+            OnPropertyChanged(nameof(IsCustomThemeSelected));
         }
     }
 
     public bool IsCustomThemeSelected => SelectedTheme == LauncherTheme.Custom;
 
-    public bool ThemeGradient { get => Cfg.GetCVar(CVars.ThemeGradient); set { Cfg.SetCVar(CVars.ThemeGradient, value); Cfg.CommitConfig(); ApplyTheme(); this.RaisePropertyChanged(nameof(ThemeGradient)); } }
-    public bool ThemeDecor { get => Cfg.GetCVar(CVars.ThemeDecor); set { Cfg.SetCVar(CVars.ThemeDecor, value); Cfg.CommitConfig(); ApplyTheme(); this.RaisePropertyChanged(nameof(ThemeDecor)); } }
+    public bool ThemeGradient { get => Cfg.GetCVar(CVars.ThemeGradient); set { Cfg.SetCVar(CVars.ThemeGradient, value); Cfg.CommitConfig(); ApplyTheme(); OnPropertyChanged(nameof(ThemeGradient)); } }
+    public bool ThemeDecor { get => Cfg.GetCVar(CVars.ThemeDecor); set { Cfg.SetCVar(CVars.ThemeDecor, value); Cfg.CommitConfig(); ApplyTheme(); OnPropertyChanged(nameof(ThemeDecor)); } }
 
     public Color CustomThemeBackground { get => _customThemeBackground; set => SetColor(ref _customThemeBackground, value, CVars.ThemeCustomBackground, nameof(CustomThemeBackground)); }
     public Color CustomThemeAccent { get => _customThemeAccent; set => SetColor(ref _customThemeAccent, value, CVars.ThemeCustomAccent, nameof(CustomThemeAccent)); }
@@ -166,8 +165,8 @@ public partial class OptionsTabViewModel : MainWindowTabViewModel
     {
         ResourcePacks.Clear();
         foreach (var pack in _resourcePackManager.LoadPacks()) ResourcePacks.Add(pack);
-        this.RaisePropertyChanged(nameof(HasResourcePacks));
-        this.RaisePropertyChanged(nameof(ResourcePacksDirectory));
+        OnPropertyChanged(nameof(HasResourcePacks));
+        OnPropertyChanged(nameof(ResourcePacksDirectory));
     }
 
     public void SaveResourcePacks() => _resourcePackManager.SavePacks(ResourcePacks);
@@ -186,8 +185,8 @@ public partial class OptionsTabViewModel : MainWindowTabViewModel
     {
         KeybindConfigs.Clear();
         foreach (var config in _keybindConfigManager.LoadConfigs()) KeybindConfigs.Add(config);
-        this.RaisePropertyChanged(nameof(HasKeybindConfigs));
-        this.RaisePropertyChanged(nameof(KeybindConfigsDirectory));
+        OnPropertyChanged(nameof(HasKeybindConfigs));
+        OnPropertyChanged(nameof(KeybindConfigsDirectory));
     }
 
     public void OpenKeybindConfigsDirectory() => OpenDirectory(KeybindConfigsDirectory);
@@ -207,7 +206,7 @@ public partial class OptionsTabViewModel : MainWindowTabViewModel
         if (field == value) return;
         field = value; Cfg.SetCVar(cvar, FormatColor(value)); Cfg.CommitConfig();
         if (IsCustomThemeSelected) ApplyTheme();
-        this.RaisePropertyChanged(property);
+        OnPropertyChanged(property);
     }
 
     private void ApplyTheme()
@@ -242,6 +241,17 @@ public partial class OptionsTabViewModel : MainWindowTabViewModel
         {
             Cfg.SetCVar(CVars.LogLauncherVerbose, value);
             Cfg.CommitConfig();
+        }
+    }
+
+    public bool PrefetchFavoriteServers
+    {
+        get => Cfg.GetCVar(CVars.PrefetchFavoriteServers);
+        set
+        {
+            Cfg.SetCVar(CVars.PrefetchFavoriteServers, value);
+            Cfg.CommitConfig();
+            OnPropertyChanged();
         }
     }
 
@@ -351,16 +361,12 @@ public partial class OptionsTabViewModel : MainWindowTabViewModel
 
     public void OpenLogDirectory()
     {
-        Process.Start(new ProcessStartInfo
-        {
-            UseShellExecute = true,
-            FileName = LauncherPaths.DirLogs
-        });
+        Helpers.OpenFolder(LauncherPaths.DirLogs);
     }
 
     public void OpenAccountSettings()
     {
-        Helpers.OpenUri(ConfigConstants.AccountManagementUrl);
+        Helpers.OpenUri(ConfigConstants.AccountManagementUrl.GetPreferredUrl());
     }
 
     // Helix-Start

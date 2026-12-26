@@ -1,7 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
-using System.Collections.Specialized;
 using System.Globalization;
 using System.Linq;
 using Microsoft.Toolkit.Mvvm.ComponentModel;
@@ -22,17 +20,12 @@ public sealed partial class ServerListFiltersViewModel : ObservableObject
     private int _totalServers;
     private int _filteredServers;
 
-    private readonly FilterListCollection _filtersLanguage = new();
-    private readonly FilterListCollection _filtersRegion = new();
-    private readonly FilterListCollection _filtersRolePlay = new();
-    private readonly FilterListCollection _filtersEighteenPlus = new();
-    private readonly FilterListCollection _filtersHub = new();
-
-    public ObservableCollection<ServerFilterViewModel> FiltersLanguage => _filtersLanguage;
-    public ObservableCollection<ServerFilterViewModel> FiltersRegion => _filtersRegion;
-    public ObservableCollection<ServerFilterViewModel> FiltersRolePlay => _filtersRolePlay;
-    public ObservableCollection<ServerFilterViewModel> FiltersEighteenPlus => _filtersEighteenPlus;
-    public ObservableCollection<ServerFilterViewModel> FiltersHub => _filtersHub;
+    public ObservableList<ServerFilterViewModel> FiltersLanguage { get; } = [];
+    public ObservableList<ServerFilterViewModel> FiltersRegion { get; } = [];
+    public ObservableList<ServerFilterViewModel> FiltersRolePlay { get; } = [];
+    public ObservableList<ServerFilterViewModel> FiltersEighteenPlus { get; } = [];
+    public ObservableList<ServerFilterViewModel> FiltersWhitelist { get; } = [];
+    public ObservableList<ServerFilterViewModel> FiltersHub { get; } = [];
 
     public ServerFilterViewModel FilterPlayerCountHideEmpty { get; }
     public ServerFilterViewModel FilterPlayerCountHideFull { get; }
@@ -72,6 +65,16 @@ public sealed partial class ServerListFiltersViewModel : ObservableObject
             _loc.GetString("filters-18-no-desc"),
             _loc.GetString("filters-18-no"),
             new ServerFilter(ServerFilterCategory.EighteenPlus, ServerFilter.DataFalse), this));
+
+        FiltersWhitelist.Add(new ServerFilterViewModel(
+            _loc.GetString("filters-whitelist-yes-desc"),
+            _loc.GetString("filters-whitelist-yes"),
+            new ServerFilter(ServerFilterCategory.Whitelist, ServerFilter.DataTrue), this));
+
+        FiltersWhitelist.Add(new ServerFilterViewModel(
+            _loc.GetString("filters-whitelist-no-desc"),
+            _loc.GetString("filters-whitelist-no"),
+            new ServerFilter(ServerFilterCategory.Whitelist, ServerFilter.DataFalse), this));
 
         FilterPlayerCountHideEmpty = new ServerFilterViewModel(
             _loc.GetString("filters-player-count-hide-empty-desc"),
@@ -152,7 +155,7 @@ public sealed partial class ServerListFiltersViewModel : ObservableObject
                         continue;
                     }
 
-                    var name = culture.DisplayName;
+                    var name = _loc.SystemCulture.TextInfo.ToTitleCase(culture.DisplayName);
                     var vm = new ServerFilterViewModel(name, name, filter, this);
                     filtersLanguage.Add(vm);
                 }
@@ -204,10 +207,21 @@ public sealed partial class ServerListFiltersViewModel : ObservableObject
             new ServerFilter(ServerFilterCategory.RolePlay, ServerFilter.DataUnspecified), this));
 
         // Set.
-        _filtersLanguage.SetItems(filtersLanguage);
-        _filtersRegion.SetItems(filtersRegion);
-        _filtersRolePlay.SetItems(filtersRolePlay);
-        _filtersHub.SetItems(filtersHub);
+        FiltersLanguage.SetItems(filtersLanguage);
+        FiltersRegion.SetItems(filtersRegion);
+        FiltersRolePlay.SetItems(filtersRolePlay);
+        FiltersHub.SetItems(filtersHub);
+    }
+
+    /// <summary>
+    /// Reads a yes/no filter: true if only "yes" is checked, false if only "no" is, null if neither or both are.
+    /// </summary>
+    private bool? GetYesNoFilter(ServerFilterCategory category)
+    {
+        var yes = GetFilter(category, ServerFilter.DataTrue);
+        var no = GetFilter(category, ServerFilter.DataFalse);
+
+        return yes == no ? null : yes;
     }
 
     public bool GetFilter(ServerFilterCategory category, string data) => GetFilter(new ServerFilter(category, data));
@@ -260,21 +274,9 @@ public sealed partial class ServerListFiltersViewModel : ObservableObject
         if (GetFilter(ServerFilter.PlayerCountMax))
             maxPlayerCount = _dataManager.GetCVar(CVars.FilterPlayerCountMaxValue);
 
-        // Precache 18+ bool.
-        bool? eighteenPlus = null;
-        if (GetFilter(ServerFilterCategory.EighteenPlus, ServerFilter.DataTrue))
-        {
-            eighteenPlus = true;
-        }
-
-        if (GetFilter(ServerFilterCategory.EighteenPlus, ServerFilter.DataFalse))
-        {
-            // Having both
-            if (eighteenPlus == true)
-                eighteenPlus = null;
-            else
-                eighteenPlus = false;
-        }
+        // Precache the yes/no filters.
+        var eighteenPlus = GetYesNoFilter(ServerFilterCategory.EighteenPlus);
+        var whitelist = GetYesNoFilter(ServerFilterCategory.Whitelist);
 
         for (var i = 0; i < list.Count; i++)
         {
@@ -296,6 +298,14 @@ public sealed partial class ServerListFiltersViewModel : ObservableObject
             {
                 var serverEighteenPlus = server.Tags.Contains(Tags.TagEighteenPlus);
                 if (eighteenPlus != serverEighteenPlus)
+                    return false;
+            }
+
+            // Whitelist checks
+            if (whitelist != null)
+            {
+                var serverWhitelist = server.Tags.Contains(Tags.TagWhitelist);
+                if (whitelist != serverWhitelist)
                     return false;
             }
 
@@ -403,21 +413,6 @@ public sealed partial class ServerListFiltersViewModel : ObservableObject
             var idxX = _order[x.Filter.Data];
             var idxY = _order[y.Filter.Data];
             return idxX.CompareTo(idxY);
-        }
-    }
-
-    private sealed class FilterListCollection : ObservableCollection<ServerFilterViewModel>
-    {
-        public void SetItems(IEnumerable<ServerFilterViewModel> items)
-        {
-            Items.Clear();
-
-            foreach (var item in items)
-            {
-                Items.Add(item);
-            }
-
-            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
         }
     }
 }

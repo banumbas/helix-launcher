@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
+using SS14.Launcher.Errors;
 
 namespace SS14.Launcher.Models.EngineManager;
 // This is an interface instead of a class because
@@ -39,7 +41,7 @@ public interface IEngineManager
     static string ResolveEngineModuleVersion(EngineModuleManifest manifest, string moduleName, string engineVersion)
     {
         if (!manifest.Modules.TryGetValue(moduleName, out var moduleData))
-            throw new UpdateException("Unable to find engine module in manifest!");
+            throw new UpdateException("Unable to find engine module in manifest!", ErrorCodes.UpdModuleNotInManifest);
 
         // Because engine modules are solely identified by *minimum* version,
         // we have to double-check that there isn't a newer version of the module available for the relevant engine.
@@ -50,9 +52,25 @@ public interface IEngineManager
             .MaxBy(kv => kv.Version);
 
         if (selectedVersion == null)
-            throw new UpdateException("Unable to find suitable module version in manifest!");
+            throw new UpdateException("Unable to find suitable module version in manifest!", ErrorCodes.UpdNoSuitableModule);
 
-        return selectedVersion.Key;
+        // Follow redirects. The redirect target does not need to satisfy the engine minimum check above
+        var key = selectedVersion.Key;
+        var versionData = selectedVersion.Value;
+        var seen = new HashSet<string> { key };
+        while (versionData.Redirect is { } redirect)
+        {
+            if (!seen.Add(redirect))
+                throw new UpdateException("Module version redirect loop detected in manifest!", ErrorCodes.UpdModuleRedirectLoop);
+
+            if (!moduleData.Versions.TryGetValue(redirect, out var redirected))
+                throw new UpdateException("Module version redirect target not found in manifest!", ErrorCodes.UpdModuleRedirectMissing);
+
+            key = redirect;
+            versionData = redirected;
+        }
+
+        return key;
     }
 }
 
@@ -68,7 +86,9 @@ public sealed record EngineModuleData(
 
 public sealed record EngineModuleVersionData(
     Dictionary<string, EngineModulePlatformData> Platforms,
-    bool Insecure = false
+    bool Insecure = false,
+    [property: JsonPropertyName("redirect")]
+    string? Redirect = null
 );
 
 public sealed record EngineModulePlatformData(

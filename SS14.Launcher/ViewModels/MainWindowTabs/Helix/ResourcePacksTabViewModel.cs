@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO;
-using ReactiveUI;
 using Serilog;
 using Splat;
 using SS14.Launcher.Localization;
@@ -40,8 +39,8 @@ public sealed class ResourcePacksTabViewModel : MainWindowTabViewModel
         foreach (var pack in _resourcePackManager.LoadPacks())
             ResourcePacks.Add(pack);
 
-        this.RaisePropertyChanged(nameof(HasResourcePacks));
-        this.RaisePropertyChanged(nameof(PacksDirectory));
+        OnPropertyChanged(nameof(HasResourcePacks));
+        OnPropertyChanged(nameof(PacksDirectory));
     }
 
     public void OpenResourcePackDirectory()
@@ -77,5 +76,5 @@ public sealed class ResourcePacksTabViewModel : MainWindowTabViewModel
     }
 
     private void ResourcePacksOnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args) =>
-        this.RaisePropertyChanged(nameof(HasResourcePacks));
+        OnPropertyChanged(nameof(HasResourcePacks));
 }

@@ -29,13 +29,13 @@
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" /> <!-- Server Name -->
             <!-- // Helix-Start -->
-            <ColumnDefinition SharedSizeGroup="ModeCol" MinWidth="110" Width="Auto" />
-            <ColumnDefinition SharedSizeGroup="MapCol" MinWidth="110" Width="Auto" />
-            <ColumnDefinition SharedSizeGroup="PingCol" MinWidth="85" Width="Auto" />
+            <ColumnDefinition Width="Auto" /> <!-- Mode -->
+            <ColumnDefinition Width="Auto" /> <!-- Map -->
+            <ColumnDefinition Width="Auto" /> <!-- Ping -->
             <!-- // Helix-End -->
-            <ColumnDefinition SharedSizeGroup="TimeCol" MinWidth="80" Width="Auto" />
-            <ColumnDefinition SharedSizeGroup="StatusCol" MinWidth="80" Width="Auto" />
-            <ColumnDefinition SharedSizeGroup="ConnectCol" Width="Auto" />
+            <ColumnDefinition Width="100" /> <!-- Round Time -->
+            <ColumnDefinition Width="100" /> <!-- Player Count -->
+            <ColumnDefinition Width="112" /> <!-- Connect -->
           </Grid.ColumnDefinitions>
 
           <Border Grid.Column="0" Classes="GridCell">
@@ -50,15 +50,15 @@
           </Border>
 
           <!-- // Helix-Start -->
-          <Border Grid.Column="1" Classes="GridCell" IsVisible="{Binding ShowModeColumn}">
+          <Border Grid.Column="1" Width="110" Classes="GridCell" IsVisible="{Binding ShowModeColumn}">
             <TextBlock Text="{Binding ModeDisplayString}" TextTrimming="CharacterEllipsis" />
           </Border>
 
-          <Border Grid.Column="2" Classes="GridCell" IsVisible="{Binding ShowMapColumn}">
+          <Border Grid.Column="2" Width="110" Classes="GridCell" IsVisible="{Binding ShowMapColumn}">
             <TextBlock Text="{Binding MapDisplayString}" TextTrimming="CharacterEllipsis" />
           </Border>
 
-          <Border Grid.Column="3" Classes="GridCell" IsVisible="{Binding ShowPingColumn}">
+          <Border Grid.Column="3" Width="85" Classes="GridCell" IsVisible="{Binding ShowPingColumn}">
             <TextBlock Classes="Numeric"
                        Text="{Binding PingString}"
                        Classes.PingGood="{Binding IsPingGood}"
@@ -86,7 +86,7 @@
           <Border Grid.Column="6" Classes="GridCell">
             <Button IsEnabled="{Binding IsOnline}" DockPanel.Dock="Right"
               Content="{loc:Loc server-entry-connect}"
-              Command="{Binding ConnectPressed}" />
+              Command="{Binding ConnectCommand}" />
           </Border>
         </Grid>
       </Expander.Header>
@@ -126,17 +126,23 @@
                     Classes="FavoriteButton"
                     Classes.OpenRight="{Binding ViewedInFavoritesPane}"
                     Classes.IsFavorite="{Binding IsFavorite}"
-                    Command="{Binding FavoriteButtonPressed}">
+                    Command="{Binding FavoriteButtonCommand}">
               <views:IconLabel Name="FavoriteButtonIconLabel"
                                Content="{Binding FavoriteButtonText}"
                                Height="20" />
             </Button>
 
+            <!-- Edit name/address button. -->
+            <Button IsVisible="{Binding ViewedInFavoritesPane}"
+              Classes="OpenBoth"
+              Content="{loc:Loc server-entry-edit}"
+              Command="{Binding FavoriteEditCommand}" />
+
             <!-- Raise to top button. -->
             <Button IsVisible="{Binding ViewedInFavoritesPane}"
               Classes="OpenLeft"
               Content="{loc:Loc server-entry-raise}"
-              Command="{Binding FavoriteRaiseButtonPressed}" />
+              Command="{Binding FavoriteRaiseButtonCommand}" />
           </DockPanel>
         </views:RowSideAlignedPanel>
       </DockPanel>

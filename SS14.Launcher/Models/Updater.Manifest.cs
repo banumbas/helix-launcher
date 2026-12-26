@@ -14,6 +14,7 @@ using Microsoft.Data.Sqlite;
 using Serilog;
 using SpaceWizards.Sodium;
 using SQLitePCL;
+using SS14.Launcher.Errors;
 using SS14.Launcher.Models.ContentManagement;
 using SS14.Launcher.Utility;
 
@@ -47,6 +48,7 @@ public sealed partial class Updater
         var toDownload = ManifestCalculateFilesToDownload(fetchedManifest, con, swSqlite);
 
         Progress = null;
+        ProgressBytes = null;
         Status = UpdateStatus.DownloadingClientUpdate;
 
         if (toDownload.Count > 0)
@@ -85,6 +87,11 @@ public sealed partial class Updater
         return fetchedManifest.ManifestHash;
     }
 
+    /// <summary>
+    /// Optional response header of the download request, the total uncompressed size in bytes of the files requested.
+    /// </summary>
+    private const string TotalDownloadSizeHeader = "X-Robust-Download-Total-Size";
+
     private async Task<FetchedContentManifestData> ManifestFetchContentManifest(
         ServerBuildInformation buildInfo,
         CancellationToken cancel)
@@ -107,7 +114,7 @@ public sealed partial class Updater
         using var sr = new StreamReader(manifest);
 
         if (await sr.ReadLineAsync(cancel) != "Robust Content Manifest 1")
-            throw new UpdateException("Unknown manifest header!");
+            throw new UpdateException("Unknown manifest header!", ErrorCodes.UpdManifestHeader);
 
         Log.Debug("Parsing manifest...");
 
@@ -116,7 +123,19 @@ public sealed partial class Updater
         while (await sr.ReadLineAsync(cancel) is { } manifestLine)
         {
             var sep = manifestLine.IndexOf(' ');
-            var hash = Convert.FromHexString(manifestLine.AsSpan(0, sep));
+            if (sep < 0)
+                throw new UpdateException("Manifest line has no file name!", ErrorCodes.UpdManifestParse);
+
+            byte[] hash;
+            try
+            {
+                hash = Convert.FromHexString(manifestLine.AsSpan(0, sep));
+            }
+            catch (FormatException e)
+            {
+                throw new UpdateException("Manifest line has an invalid hash!", ErrorCodes.UpdManifestParse, e);
+            }
+
             var filename = manifestLine.AsMemory(sep + 1);
 
             entries.Add(new ContentManifestEntry
@@ -130,7 +149,7 @@ public sealed partial class Updater
 
         var manifestHash = manifest.Finish();
         if (Convert.ToHexString(manifestHash) != buildInfo.ManifestHash)
-            throw new UpdateException("Manifest has incorrect hash!");
+            throw new UpdateException("Manifest has incorrect hash!", ErrorCodes.UpdManifestHash);
 
         Log.Debug("Successfully validated manifest hash");
 
@@ -226,6 +245,15 @@ public sealed partial class Updater
         var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
         response.EnsureSuccessStatusCode();
 
+        // Servers can tell us how many bytes the files we asked for add up to (uncompressed, and not including the
+        // headers in the stream). Not all of them do, so we can only show a size we count ourselves without it.
+        var totalBytes = GetTotalDownloadSize(response);
+        if (totalBytes != null)
+            Log.Debug("Server says the download is {TotalSize} bytes", totalBytes);
+
+        // Uncompressed bytes of the files received so far, to compare to totalBytes.
+        long bytesDone = 0;
+
         var stream = await response.Content.ReadAsStreamAsync(cancel);
         var bandwidthStream = new BandwidthStream(stream);
         stream = bandwidthStream;
@@ -274,6 +302,10 @@ public sealed partial class Updater
 
             var hash = new byte[256 / 8];
 
+            // The speed readout doesn't need to change for every little file :p
+            var speedUpdateWatch = Stopwatch.StartNew();
+            var speedUpdateDue = true;
+
             for (var i = 0; i < toDownload.Count; i++)
             {
                 // Simple loop stuff.
@@ -281,13 +313,30 @@ public sealed partial class Updater
 
                 var manifestEntry = manifestData.Entries[toDownload[i]];
 
-                Progress = (i, toDownload.Count, ProgressUnit.None);
-                Speed = bandwidthStream.CalcCurrentAvg();
+                if (totalBytes is { } total)
+                {
+                    // Never show more than the total, in case the server's number was off.
+                    ProgressBytes = null;
+                    Progress = (Math.Min(bytesDone, total), total, ProgressUnit.Bytes);
+                }
+                else
+                {
+                    ProgressBytes = bytesDone;
+                    Progress = (i, toDownload.Count, ProgressUnit.None);
+                }
+
+                if (speedUpdateDue || speedUpdateWatch.ElapsedMilliseconds >= 500)
+                {
+                    Speed = bandwidthStream.CalcCurrentAvg();
+                    speedUpdateWatch.Restart();
+                    speedUpdateDue = false;
+                }
 
                 // Read file header.
                 await stream.ReadExactAsync(fileHeader, cancel);
 
                 var length = BinaryPrimitives.ReadInt32LittleEndian(fileHeader.AsSpan(0, 4));
+                bytesDone += length;
 
                 EnsureBuffer(ref readBuffer, length);
                 var data = readBuffer.AsMemory(0, length);
@@ -317,7 +366,7 @@ public sealed partial class Updater
                         swZstd.Stop();
 
                         if (decompressedLength != data.Length)
-                            throw new UpdateException($"Compressed blob {i} had incorrect decompressed size!");
+                            throw new UpdateException($"Compressed blob {i} had incorrect decompressed size!", ErrorCodes.UpdBlobSize);
 
                         // Set variables so that the database write down below uses them.
                         compression = ContentCompressionScheme.ZStd;
@@ -347,7 +396,7 @@ public sealed partial class Updater
                 */
 
                 if (!manifestEntry.Hash.AsSpan().SequenceEqual(hash))
-                    throw new UpdateException("Hash mismatch while downloading!");
+                    throw new UpdateException("Hash mismatch while downloading!", ErrorCodes.UpdBlobHash);
 
                 if (!preCompressed)
                 {
@@ -403,7 +452,20 @@ public sealed partial class Updater
         }
 
         Progress = null;
+        ProgressBytes = null;
         Speed = null;
+    }
+
+    private static long? GetTotalDownloadSize(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues(TotalDownloadSizeHeader, out var values))
+            return null;
+
+        // Anything we can't make sense of means we don't know the size.
+        return long.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var total)
+               && total > 0
+            ? total
+            : null;
     }
 
     private async Task CheckManifestDownloadServerProtocolVersions(string url, CancellationToken cancel)
@@ -421,20 +483,20 @@ public sealed partial class Updater
         if (!resp.Headers.TryGetValues("X-Robust-Download-Min-Protocol", out var minHeaders)
             || !resp.Headers.TryGetValues("X-Robust-Download-Max-Protocol", out var maxHeaders))
         {
-            throw new UpdateException("Missing required headers from OPTIONS on manifest download URL!");
+            throw new UpdateException("Missing required headers from OPTIONS on manifest download URL!", ErrorCodes.UpdProtocolHeadersMissing);
         }
 
         if (!int.TryParse(minHeaders.First(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var min)
             || !int.TryParse(maxHeaders.First(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var max))
         {
-            throw new UpdateException("Invalid version headers on OPTIONS on manifest download URL!");
+            throw new UpdateException("Invalid version headers on OPTIONS on manifest download URL!", ErrorCodes.UpdProtocolHeadersInvalid);
         }
 
         Log.Debug("Download server protocol min: {MinProtocolVersion} max: {MaxProtocolVersion}", min, max);
 
         if (min > ManifestDownloadProtocolVersion || max < ManifestDownloadProtocolVersion)
         {
-            throw new UpdateException("No supported protocol version for download server.");
+            throw new UpdateException("No supported protocol version for download server.", ErrorCodes.UpdNoProtocol);
         }
     }
 

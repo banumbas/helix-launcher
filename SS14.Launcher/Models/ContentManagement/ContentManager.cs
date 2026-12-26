@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -7,6 +8,7 @@ using System.Threading.Tasks;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Serilog;
+using SS14.Launcher.Errors;
 using SS14.Launcher.Models.Data;
 using SS14.Launcher.Utility;
 
@@ -16,20 +18,53 @@ public sealed class ContentManager
 {
     public void Initialize()
     {
-        using var con = GetSqliteConnection();
+        using var con = OpenForStartup();
 
         // I tried to set this from inside the migrations but didn't work, rip.
         // Anyways: enabling WAL mode here so that downloading new files doesn't lock up if your game is running.
-        con.Execute("PRAGMA journal_mode=WAL");
+        EnableWal(con, ErrorCodes.DbOpenContent);
 
         Log.Debug("Migrating content database...");
 
         var sw = Stopwatch.StartNew();
         var success = Migrator.Migrate(con, "SS14.Launcher.Models.ContentManagement.Migrations");
         if (!success)
-            throw new Exception("Migrations failed!");
+            throw new LauncherException("Migrations failed!", ErrorCodes.DbMigrateContent);
 
         Log.Debug("Did content DB migrations in {MigrationTime}", sw.Elapsed);
+    }
+
+    /// <summary>
+    /// Turns on WAL mode. Some file systems (network drives, some FUSE mounts) can't do the locking it needs.
+    /// </summary>
+    internal static void EnableWal(SqliteConnection con, ErrorCode fallback)
+    {
+        try
+        {
+            con.Execute("PRAGMA journal_mode=WAL");
+        }
+        catch (SqliteException e)
+        {
+            throw new LauncherException(
+                "Failed to enable WAL mode on the database",
+                ErrorClassifier.ClassifyPrecisely(e) ?? fallback,
+                e);
+        }
+    }
+
+    private static SqliteConnection OpenForStartup()
+    {
+        try
+        {
+            return GetSqliteConnection();
+        }
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            throw new LauncherException(
+                "Failed to open the content database",
+                ErrorClassifier.ClassifyPrecisely(e) ?? ErrorCodes.DbOpenContent,
+                e);
+        }
     }
 
     /// <summary>
@@ -63,8 +98,9 @@ public sealed class ContentManager
             }
             catch (Exception e)
             {
-                Log.Error(e, "Error while truncating content DB!");
-                return true;
+                var code = ErrorClassifier.ClassifyPrecisely(e) ?? ErrorCodes.DbClearContent;
+                Log.Error(e, "Error while truncating content DB! ({ErrorCode})", code);
+                throw new LauncherException("Failed to clear server content", code, e);
             }
         });
     }
@@ -101,7 +137,7 @@ public sealed class ContentManager
                 return new ZStdDecompressStream(blob);
 
             default:
-                throw new InvalidDataException("Unknown compression scheme in ContentDB!");
+                throw new UpdateException("Unknown compression scheme in ContentDB!", ErrorCodes.UpdUnknownCompression);
         }
     }
 
@@ -173,6 +209,15 @@ public sealed class ContentManager
             return false;
         }
 
-        return proc.MainModule?.FileName == mainModule;
+        try
+        {
+            return proc.MainModule?.FileName == mainModule;
+        }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException)
+        {
+            // The PID got reused by another process when we weren't looking, evil shit
+            Log.Debug(e, "Unable to inspect process {Pid}, assuming it's not a running client", pid);
+            return false;
+        }
     }
 }

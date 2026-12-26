@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
@@ -7,9 +6,8 @@ using Avalonia.Controls;
 using Avalonia.VisualTree;
 using DynamicData;
 using DynamicData.Alias;
+using Microsoft.Toolkit.Mvvm.ComponentModel;
 using Microsoft.Toolkit.Mvvm.Messaging;
-using ReactiveUI;
-using ReactiveUI.Fody.Helpers;
 using Splat;
 using SS14.Launcher.Localization;
 using SS14.Launcher.Models.Data;
@@ -20,7 +18,7 @@ using SS14.Launcher.Views;
 
 namespace SS14.Launcher.ViewModels.MainWindowTabs;
 
-public class HomePageViewModel : MainWindowTabViewModel
+public partial class HomePageViewModel : MainWindowTabViewModel
 {
     public MainWindowViewModel MainWindowViewModel { get; }
     private readonly DataManager _cfg;
@@ -38,10 +36,15 @@ public class HomePageViewModel : MainWindowTabViewModel
         // Helix-Start
         _recentServerManager = Locator.Current.GetRequiredService<RecentServerManager>();
         _recentServerManager.Entries.CollectionChanged += (_, _) => RebuildRecentServers();
-        // Helix-End
-        // Helix-Start
         WeakReferenceMessenger.Default.Register<ServerListDisplaySettingsChanged>(this, (_, _) => RaiseServerListDisplayPropertiesChanged());
         // Helix-End
+        _serverListCache.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(ServerListCache.Status))
+            {
+                OnPropertyChanged(nameof(RefreshEnabled));
+            }
+        };
 
         _cfg.FavoriteServers
             .Connect()
@@ -54,7 +57,9 @@ public class HomePageViewModel : MainWindowTabViewModel
                     PreloadInfo(a);
                 }
             })
-            .Sort(Comparer<ServerEntryViewModel>.Create((a, b) => {
+            // Removed favorites must not keep being refreshed (and queried) from the cache.
+            .OnItemRemoved(a => _statusCache.Remove(a.CacheData.Address))
+            .SortAndBind(out var favorites, Comparer<ServerEntryViewModel>.Create((a, b) => {
                 var dc = a.Favorite!.RaiseTime.CompareTo(b.Favorite!.RaiseTime);
                 if (dc != 0)
                 {
@@ -62,7 +67,6 @@ public class HomePageViewModel : MainWindowTabViewModel
                 }
                 return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
             }))
-            .Bind(out var favorites)
             .Subscribe(_ =>
             {
                 FavoritesEmpty = favorites.Count == 0;
@@ -80,9 +84,9 @@ public class HomePageViewModel : MainWindowTabViewModel
     public ObservableCollection<ServerEntryViewModel> RecentServers { get; } = new();
     // Helix-End
 
-    [Reactive] public bool FavoritesEmpty { get; private set; } = true;
+    [ObservableProperty] private bool _favoritesEmpty = true;
     // Helix-Start
-    [Reactive] public bool RecentServersEmpty { get; private set; } = true;
+    [ObservableProperty] private bool _recentServersEmpty = true;
     // Helix-End
 
     public override string Name => LocalizationManager.Instance.GetString("tab-home-title");
@@ -92,6 +96,8 @@ public class HomePageViewModel : MainWindowTabViewModel
     public bool ShowModeColumn => _cfg.GetCVar(CVars.ServerListShowMode);
     public bool ShowPingColumn => _cfg.GetCVar(CVars.ServerListShowPing);
     // Helix-End
+
+    public bool RefreshEnabled => _serverListCache.Status != RefreshListStatus.UpdatingMaster;
 
     public async void DirectConnectPressed()
     {
@@ -118,30 +124,41 @@ public class HomePageViewModel : MainWindowTabViewModel
             return;
         }
 
-        // Helix-Start
-        var (name, address) = await new AddFavoriteDialog().ShowDialog<(string name, string address)>(window);
-        // Helix-End
+        var dialog = new AddFavoriteDialog(
+            null,
+            null,
+            address => _cfg.FavoriteServers.Lookup(address).HasValue,
+            editing: false);
+
+        // Null if the dialog was closed without adding anything.
+        if (await dialog.ShowDialog<(string name, string address)?>(window) is not { } result)
+        {
+            return;
+        }
 
         try
         {
-            _cfg.AddFavoriteServer(new FavoriteServer(name, address));
+            // No name means the favorite shows the name the server reports.
+            _cfg.AddFavoriteServer(new FavoriteServer(string.IsNullOrEmpty(result.name) ? null : result.name, result.address));
             _cfg.CommitConfig();
         }
         catch (ArgumentException)
         {
-            // Happens if address already a favorite, so ignore.
-            // TODO: Give a popup to the user?
+            // The dialog doesn't allow an address that is already a favorite, so this should not happen.
         }
     }
 
     private bool TryGetWindow([NotNullWhen(true)] out Window? window)
     {
-        window = Control?.GetVisualRoot() as Window;
+        window = (Control is null ? null : TopLevel.GetTopLevel(Control)) as Window;
         return window != null;
     }
 
     public void RefreshPressed()
     {
+        if (!RefreshEnabled)
+            return;
+
         _statusCache.Refresh();
         _serverListCache.RequestRefresh();
     }
@@ -175,9 +192,9 @@ public class HomePageViewModel : MainWindowTabViewModel
     // Helix-Start
     private void RaiseServerListDisplayPropertiesChanged()
     {
-        this.RaisePropertyChanged(nameof(ShowMapColumn));
-        this.RaisePropertyChanged(nameof(ShowModeColumn));
-        this.RaisePropertyChanged(nameof(ShowPingColumn));
+        OnPropertyChanged(nameof(ShowMapColumn));
+        OnPropertyChanged(nameof(ShowModeColumn));
+        OnPropertyChanged(nameof(ShowPingColumn));
     }
     // Helix-End
 

@@ -1,7 +1,7 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
-using Avalonia.VisualTree;
 
 namespace SS14.Launcher.Controls;
 
@@ -11,7 +11,7 @@ public sealed class StableThumb : Thumb
 
     private Visual GetReferenceVisual()
     {
-        return this.GetVisualRoot() as Visual ?? this;
+        return TopLevel.GetTopLevel(this) ?? (Visual)this;
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)

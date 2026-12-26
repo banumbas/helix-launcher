@@ -1,16 +1,14 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
-using System.Collections.Specialized;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Toolkit.Mvvm.ComponentModel;
 using Serilog;
 using Splat;
+using SS14.Launcher.Errors;
 using SS14.Launcher.Utility;
-using ReactiveUI;
-using ReactiveUI.Fody.Helpers;
 using SS14.Launcher.Api;
 using SS14.Launcher.Models.Data;
 using static SS14.Launcher.Api.HubApi;
@@ -20,30 +18,24 @@ namespace SS14.Launcher.Models.ServerStatus;
 /// <summary>
 ///     Caches the Hub's server list.
 /// </summary>
-public sealed class ServerListCache : ReactiveObject, IServerSource
+public sealed partial class ServerListCache : ObservableObject, IServerSource
 {
-    private readonly HubApi _hubApi;
-    private readonly DataManager _dataManager;
+    private readonly HubApi _hubApi = Locator.Current.GetRequiredService<HubApi>();
+    private readonly DataManager _dataManager = Locator.Current.GetRequiredService<DataManager>();
     // Helix-Start
-    private readonly HttpClient _http;
+    private readonly HttpClient _http = Locator.Current.GetRequiredService<HttpClient>();
     // Helix-End
 
     private CancellationTokenSource? _refreshCancel;
 
-    public ObservableCollection<ServerStatusData> AllServers => _allServers;
-    private readonly ServerListCollection _allServers = new();
+    public ObservableList<ServerStatusData> AllServers { get; } = [];
 
-    [Reactive]
-    public RefreshListStatus Status { get; private set; } = RefreshListStatus.NotUpdated;
+    [ObservableProperty] private RefreshListStatus _status = RefreshListStatus.NotUpdated;
 
-    public ServerListCache()
-    {
-        _hubApi = Locator.Current.GetRequiredService<HubApi>();
-        _dataManager = Locator.Current.GetRequiredService<DataManager>();
-        // Helix-Start
-        _http = Locator.Current.GetRequiredService<HttpClient>();
-        // Helix-End
-    }
+    /// <summary>
+    /// Why the last refresh failed, if <see cref="Status"/> is an error. Always set before the status changes.
+    /// </summary>
+    public ErrorCode? FailureCode { get; private set; }
 
     /// <summary>
     /// This function requests the initial update from the server if one hasn't already been requested.
@@ -61,15 +53,19 @@ public sealed class ServerListCache : ReactiveObject, IServerSource
     /// </summary>
     public void RequestRefresh()
     {
+        if (Status == RefreshListStatus.UpdatingMaster)
+            return;
+
         _refreshCancel?.Cancel();
-        _allServers.Clear();
+        AllServers.Clear();
         _refreshCancel = new CancellationTokenSource(10000);
         RefreshServerList(_refreshCancel.Token);
     }
 
     public async void RefreshServerList(CancellationToken cancel)
     {
-        _allServers.Clear();
+        AllServers.Clear();
+        FailureCode = null;
         Status = RefreshListStatus.UpdatingMaster;
 
         try
@@ -77,6 +73,8 @@ public sealed class ServerListCache : ReactiveObject, IServerSource
             var entries = new HashSet<HubServerListEntry>();
             var requests = new List<(Task<ServerListEntry[]> Request, Uri Hub)>();
             var allSucceeded = true;
+
+            ErrorCode? hubFailure = null;
 
             // Queue requests
             foreach (var hub in ConfigConstants.DefaultHubUrls)
@@ -110,7 +108,9 @@ public sealed class ServerListCache : ReactiveObject, IServerSource
                         // request.Exception is non-null, see https://learn.microsoft.com/en-us/dotnet/api/system.threading.tasks.task.isfaulted?view=net-7.0#remarks
                         foreach (var ex in request.Exception!.InnerExceptions)
                         {
-                            Log.Warning("Request to hub {HubAddress} failed: {Message}", hub, ex.Message);
+                            var exCode = ErrorClassifier.ClassifyPrecisely(ex);
+                            Log.Warning("Request to hub {HubAddress} failed: {Message} ({ErrorCode})", hub, ex.Message, exCode);
+                            hubFailure ??= exCode;
                         }
                     }
                     else if (request.IsCanceled)
@@ -144,25 +144,40 @@ public sealed class ServerListCache : ReactiveObject, IServerSource
                 return statusData;
             }).ToList();
 
-            _allServers.AddItems(loadedServers);
+            AllServers.AddRange(loadedServers);
             _ = RefreshServerPingsAsync(loadedServers, cancel);
             // Helix-End
 
-            if (_allServers.Count == 0)
+            if (AllServers.Count == 0)
+            {
                 // We did not get any servers
+                FailureCode = hubFailure ?? ErrorCodes.NetServerListFailed;
                 Status = RefreshListStatus.Error;
+            }
             else if (!allSucceeded)
+            {
                 // Some hubs succeeded and returned data
+                FailureCode = ErrorCodes.NetServerListPartial;
                 Status = RefreshListStatus.PartialError;
+            }
             else
+            {
                 Status = RefreshListStatus.Updated;
+            }
+
+            if (FailureCode is { } failure)
+                Log.Warning("Server list refresh was not fully successful ({ErrorCode})", failure);
         }
         catch (OperationCanceledException)
         {
+            // The refresh has a time limit, so this means it ran out of time (or was replaced by a newer refresh).
+            FailureCode = ErrorCodes.NetTimeout;
+            Status = RefreshListStatus.Error;
         }
         catch (Exception e)
         {
-            Log.Error(e, "Failed to fetch server list due to exception");
+            FailureCode = ErrorClassifier.Classify(e, ErrorCodes.NetServerListFailed);
+            Log.Error(e, "Failed to fetch server list due to exception ({ErrorCode})", FailureCode);
             Status = RefreshListStatus.Error;
         }
     }
@@ -212,19 +227,6 @@ public sealed class ServerListCache : ReactiveObject, IServerSource
         ServerStatusCache.UpdateInfoForCore(
             statusData,
             async token => await _hubApi.GetServerInfo(statusData.Address, statusData.HubAddress, token));
-    }
-
-    private sealed class ServerListCollection : ObservableCollection<ServerStatusData>
-    {
-        public void AddItems(IEnumerable<ServerStatusData> items)
-        {
-            foreach (var item in items)
-            {
-                Items.Add(item);
-            }
-
-            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
-        }
     }
 }
 

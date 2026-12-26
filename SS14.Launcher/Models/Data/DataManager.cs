@@ -13,9 +13,10 @@ using Dapper;
 using DynamicData;
 using JetBrains.Annotations;
 using Microsoft.Data.Sqlite;
+using Microsoft.Toolkit.Mvvm.ComponentModel;
 using Microsoft.Toolkit.Mvvm.Messaging;
-using ReactiveUI;
 using Serilog;
+using SS14.Launcher.Errors;
 using SS14.Launcher.Utility;
 
 namespace SS14.Launcher.Models.Data;
@@ -37,7 +38,7 @@ public interface ICVarEntry<T> : INotifyPropertyChanged
 /// All data is stored in an SQLite DB. Simple config variables are stored K/V in a single table.
 /// More complex things like logins is stored in individual tables.
 /// </remarks>
-public sealed class DataManager : ReactiveObject
+public sealed class DataManager : ObservableObject
 {
     private delegate void DbCommand(SqliteConnection connection);
 
@@ -157,6 +158,33 @@ public sealed class DataManager : ReactiveObject
         _favoriteServers.Remove(server);
     }
 
+    /// <summary>
+    /// Changes the name and/or address of a favorite.
+    /// Might change it's position in the list
+    /// </summary>
+    /// <param name="server">The favorite to change.</param>
+    /// <param name="name">The new name, or null to show the name the server reports.</param>
+    /// <param name="address">The new address.</param>
+    /// <exception cref="ArgumentException">The new address is already another favorite.</exception>
+    public void EditFavoriteServer(FavoriteServer server, string? name, string address)
+    {
+        var edited = new FavoriteServer(name, address, server.RaiseTime);
+
+        if (address == server.Address)
+        {
+            _favoriteServers.AddOrUpdate(edited);
+            return;
+        }
+
+        if (_favoriteServers.Lookup(address).HasValue)
+        {
+            throw new ArgumentException("A server with that address is already a favorite.");
+        }
+
+        _favoriteServers.Remove(server);
+        _favoriteServers.AddOrUpdate(edited);
+    }
+
     public void RaiseFavoriteServer(FavoriteServer server)
     {
         _favoriteServers.Remove(server);
@@ -270,7 +298,7 @@ public sealed class DataManager : ReactiveObject
         var success = Migrator.Migrate(connection, "SS14.Launcher.Models.Data.Migrations");
 
         if (!success)
-            throw new Exception("Migrations failed!");
+            throw new LauncherException("Migrations failed!", ErrorCodes.DbMigrateSettings);
 
         Log.Debug("Did migrations in {MigrationTime}", sw.Elapsed);
 
@@ -396,6 +424,17 @@ public sealed class DataManager : ReactiveObject
                 var sw = Stopwatch.StartNew();
                 transaction.Commit();
                 Log.Debug("Commit took: {CommitElapsed}", sw.Elapsed);
+            }
+            catch (Exception e)
+            {
+                // An uncaught exception here would've crashed the launcher. Why? Why not lol
+                var code = ErrorClassifier.ClassifyPrecisely(e) ?? ErrorCodes.DbSaveSettings;
+                Log.Error(e, "Failed to save settings ({ErrorCode})", code);
+
+                WeakReferenceMessenger.Default.Send(new ErrorOccurred(
+                    "error-overlay-title-save-settings",
+                    "error-overlay-desc-save-settings",
+                    code));
             }
             finally
             {

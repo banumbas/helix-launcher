@@ -13,6 +13,7 @@ using Microsoft.Data.Sqlite;
 using NSec.Cryptography;
 using Serilog;
 using Splat;
+using SS14.Launcher.Errors;
 using SS14.Launcher.Models.Data;
 using SS14.Launcher.Utility;
 
@@ -87,20 +88,33 @@ public sealed partial class EngineManagerDynamic : IEngineManager
 
         var foundVersion = await GetVersionInfo(engineVersion, cancel: cancel);
         if (foundVersion == null)
-            throw new UpdateException("Unable to find engine version in manifest!");
+            throw new UpdateException("Unable to find engine version in manifest!", ErrorCodes.UpdEngineNotInManifest);
 
         if (foundVersion.Info.Insecure)
-            throw new UpdateException("Specified engine version is insecure!");
+            throw new UpdateException("Specified engine version is insecure!", ErrorCodes.UpdEngineInsecure);
 
         Log.Debug(
             "Requested engine version was {RequestedEngien}, redirected to {FoundVersion}",
             engineVersion,
             foundVersion.Version);
 
-        if (_cfg.EngineInstallations.Lookup(foundVersion.Version).HasValue)
+        var installed = _cfg.EngineInstallations.Lookup(foundVersion.Version);
+        if (installed.HasValue)
         {
-            // Already have the engine version, we're good.
-            return new EngineInstallationResult(foundVersion.Version, false);
+            var installedPath = Path.Combine(LauncherPaths.DirEngineInstallations, $"{foundVersion.Version}.zip");
+            if (File.Exists(installedPath))
+            {
+                // Already have the engine version, we're good.
+                return new EngineInstallationResult(foundVersion.Version, false);
+            }
+
+            // The config says we have it but the file is gone :(
+            Log.Warning(
+                "Engine version {EngineVersion} is installed according to the config, but {Path} is missing. Reinstalling",
+                foundVersion.Version,
+                installedPath);
+
+            _cfg.RemoveEngineInstallation(installed.Value);
         }
 
         Log.Information("Installing engine version {version}...", foundVersion.Version);
@@ -165,16 +179,29 @@ public sealed partial class EngineManagerDynamic : IEngineManager
         var versionData = manifest.Modules[moduleName].Versions[moduleVersion];
 
         if (versionData.Insecure)
-            throw new UpdateException("Selected module version is insecure!");
+            throw new UpdateException("Selected module version is insecure!", ErrorCodes.UpdModuleInsecure);
 
         Log.Debug("Selected module {ModuleName} {ModuleVersion}", moduleName, moduleVersion);
 
-        var alreadyInstalled = _cfg.EngineModules.Any(m => m.Name == moduleName && m.Version == moduleVersion);
+        var installedModule = _cfg.EngineModules.FirstOrDefault(m => m.Name == moduleName && m.Version == moduleVersion);
 
-        if (alreadyInstalled)
+        if (installedModule != null)
         {
-            Log.Debug("Already have module installed!");
-            return false;
+            GetModulePaths(moduleName, moduleVersion, out _, out var installedPath);
+
+            if (Directory.Exists(installedPath) && Directory.EnumerateFileSystemEntries(installedPath).Any())
+            {
+                Log.Debug("Already have module installed!");
+                return false;
+            }
+
+            Log.Warning(
+                "Module {ModuleName} {ModuleVersion} is installed according to the config, but {Path} is missing or empty. Reinstalling",
+                moduleName,
+                moduleVersion,
+                installedPath);
+
+            _cfg.RemoveEngineModule(installedModule);
         }
 
         Log.Information("Installing {ModuleName} {ModuleVersion}", moduleName, moduleVersion);
@@ -216,7 +243,7 @@ public sealed partial class EngineManagerDynamic : IEngineManager
                 else
 #endif
                 {
-                    throw new UpdateException("Failed to verify module signature!");
+                    throw new UpdateException("Failed to verify module signature!", ErrorCodes.UpdModuleSignature);
                 }
             }
 
@@ -334,7 +361,7 @@ public sealed partial class EngineManagerDynamic : IEngineManager
     public async Task<EngineModuleManifest> GetEngineModuleManifest(CancellationToken cancel = default)
     {
         return await ConfigConstants.RobustModulesManifest.GetFromJsonAsync<EngineModuleManifest>(_http, cancel) ??
-               throw new InvalidDataException();
+               throw new LauncherException("The engine module manifest was empty", ErrorCodes.NetEmptyResponse);
     }
 
     public async Task DoEngineCullMaybeAsync(SqliteConnection contenCon)
@@ -387,33 +414,46 @@ public sealed partial class EngineManagerDynamic : IEngineManager
 
             _cfg.RemoveEngineModule(module);
 
-            await Task.Run(() => Directory.Delete(path, true));
+            // The folder may already be gone if the config was out of step with the disk.
+            await Task.Run(() =>
+            {
+                if (Directory.Exists(path))
+                    Directory.Delete(path, true);
+            });
         }
+
+        // Don't leave the removals queued, if we die before they're written the config would list files we deleted.
+        _cfg.CommitConfig();
     }
 
     public void ClearAllEngines()
     {
-        foreach (var install in _cfg.EngineInstallations.Items.ToArray())
+        try
         {
-            _cfg.RemoveEngineInstallation(install);
-        }
+            foreach (var install in _cfg.EngineInstallations.Items.ToArray())
+            {
+                _cfg.RemoveEngineInstallation(install);
+            }
 
-        foreach (var module in _cfg.EngineModules.ToArray())
+            foreach (var module in _cfg.EngineModules.ToArray())
+            {
+                _cfg.RemoveEngineModule(module);
+            }
+
+            foreach (var file in Directory.EnumerateFiles(LauncherPaths.DirEngineInstallations))
+            {
+                File.Delete(file);
+            }
+
+            foreach (var dir in Directory.EnumerateDirectories(LauncherPaths.DirModuleInstallations))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+        finally
         {
-            _cfg.RemoveEngineModule(module);
+            _cfg.CommitConfig();
         }
-
-        foreach (var file in Directory.EnumerateFiles(LauncherPaths.DirEngineInstallations))
-        {
-            File.Delete(file);
-        }
-
-        foreach (var dir in Directory.EnumerateFiles(LauncherPaths.DirModuleInstallations))
-        {
-            Directory.Delete(dir, recursive: true);
-        }
-
-        _cfg.CommitConfig();
     }
 
     private static string FindOverrideZip(string name, string dir)
@@ -433,7 +473,7 @@ public sealed partial class EngineManagerDynamic : IEngineManager
 
         var rid = RidUtility.FindBestRid(foundRids);
         if (rid == null)
-            throw new UpdateException($"Unable to find overriden {name} for current platform");
+            throw new UpdateException($"Unable to find overriden {name} for current platform", ErrorCodes.UpdUnexpected);
 
         var path = Path.Combine(dir, $"{name}_{rid}.zip");
         Log.Warning("Using override for {Name}: {Path}", name, path);

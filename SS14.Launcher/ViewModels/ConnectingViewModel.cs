@@ -1,13 +1,13 @@
 using System;
-using System.Reactive.Linq;
 using System.Threading;
 using Avalonia.Platform.Storage;
-using ReactiveUI;
 using Splat;
+using SS14.Launcher.Errors;
 using SS14.Launcher.Localization;
 using SS14.Launcher.Models;
 using SS14.Launcher.Models.Helix;
 using SS14.Launcher.Utility;
+using static SS14.Launcher.Models.Connector.ConnectionStatus;
 
 namespace SS14.Launcher.ViewModels;
 
@@ -22,17 +22,13 @@ public class ConnectingViewModel : ViewModelBase
     private readonly CancellationTokenSource _cancelSource = new CancellationTokenSource();
 
     private string? _reasonSuffix;
+    private bool _failureShown;
 
-    private Connector.ConnectionStatus _connectorStatus;
-    private Updater.UpdateStatus _updaterStatus;
-    private (long downloaded, long total, Updater.ProgressUnit unit)? _updaterProgress;
-    private long? _updaterSpeed;
-
-    public bool IsErrored => _connectorStatus == Connector.ConnectionStatus.ConnectionFailed ||
-                             _connectorStatus == Connector.ConnectionStatus.UpdateError ||
-                             _connectorStatus == Connector.ConnectionStatus.NotAContentBundle ||
-                             _connectorStatus == Connector.ConnectionStatus.ClientExited &&
-                             _connector.ClientExitedBadly;
+    public bool IsErrored
+        => _connector.Status == ConnectionFailed ||
+           _connector.Status == UpdateError ||
+           _connector.Status == NotAContentBundle ||
+           _connector is { Status: ClientExited, ClientExitedBadly: true };
 
     public static event Action? StartedConnecting;
 
@@ -45,82 +41,79 @@ public class ConnectingViewModel : ViewModelBase
         _connectionType = connectionType;
         _reasonSuffix = (givenReason != null) ? ("\n" + givenReason) : "";
 
-        this.WhenAnyValue(x => x._updater.Progress)
-            .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(progress =>
+        _updater.PropertyChanged += (_, e) =>
+        {
+            switch (e.PropertyName)
             {
-                _updaterProgress = progress;
+                case nameof(_updater.Progress):
+                    OnPropertyChanged(nameof(Progress));
+                    OnPropertyChanged(nameof(ProgressIndeterminate));
+                    OnPropertyChanged(nameof(ProgressText));
+                    break;
 
-                this.RaisePropertyChanged(nameof(Progress));
-                this.RaisePropertyChanged(nameof(ProgressIndeterminate));
-                this.RaisePropertyChanged(nameof(ProgressText));
-            });
+                case nameof(_updater.ProgressBytes):
+                    OnPropertyChanged(nameof(ProgressText));
+                    break;
 
-        this.WhenAnyValue(x => x._updater.Speed)
-            .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(speed =>
+                case nameof(_updater.Speed):
+                    OnPropertyChanged(nameof(SpeedText));
+                    OnPropertyChanged(nameof(SpeedIndeterminate));
+                    break;
+
+                case nameof(_updater.Status):
+                    OnPropertyChanged(nameof(StatusText));
+                    break;
+            }
+        };
+
+        _connector.PropertyChanged += (_, e) =>
+        {
+            switch (e.PropertyName)
             {
-                _updaterSpeed = speed;
+                case nameof(_connector.Status):
+                    // Helix-Start
+                    HelixGameActivity.UpdateFromConnectionStatus(_connector.Status);
+                    // Helix-End
 
-                this.RaisePropertyChanged(nameof(SpeedText));
-                this.RaisePropertyChanged(nameof(SpeedIndeterminate));
-            });
+                    OnPropertyChanged(nameof(ProgressIndeterminate));
+                    OnPropertyChanged(nameof(StatusText));
+                    OnPropertyChanged(nameof(ProgressBarVisible));
+                    OnPropertyChanged(nameof(IsErrored));
+                    OnPropertyChanged(nameof(IsAskingPrivacyPolicy));
 
-        this.WhenAnyValue(x => x._updater.Status)
-            .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(status =>
-            {
-                _updaterStatus = status;
-                this.RaisePropertyChanged(nameof(StatusText));
-            });
+                    if (_connector.Status == ClientRunning
+                        || _connector.Status == Cancelled
+                        || _connector is { Status: ClientExited, ClientExitedBadly: false })
+                    {
+                        CloseOverlay();
+                    }
+                    else if (IsErrored)
+                    {
+                        ShowFailure();
+                    }
 
-        this.WhenAnyValue(x => x._connector.Status)
-            .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(val =>
-            {
-                _connectorStatus = val;
-                HelixGameActivity.UpdateFromConnectionStatus(val);
-
-                this.RaisePropertyChanged(nameof(ProgressIndeterminate));
-                this.RaisePropertyChanged(nameof(StatusText));
-                this.RaisePropertyChanged(nameof(ProgressBarVisible));
-                this.RaisePropertyChanged(nameof(IsErrored));
-                this.RaisePropertyChanged(nameof(IsAskingPrivacyPolicy));
-
-                if (val == Connector.ConnectionStatus.ClientRunning
-                    || val == Connector.ConnectionStatus.Cancelled
-                    || val == Connector.ConnectionStatus.ClientExited && !_connector.ClientExitedBadly)
-                {
-                    CloseOverlay();
-                }
-            });
-
-        this.WhenAnyValue(x => x._connector.PrivacyPolicyDifferentVersion)
-            .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(_ =>
-            {
-                this.RaisePropertyChanged(nameof(PrivacyPolicyText));
-            });
-
-        this.WhenAnyValue(x => x._connector.ClientExitedBadly)
-            .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(_ =>
-            {
-                this.RaisePropertyChanged(nameof(StatusText));
-                this.RaisePropertyChanged(nameof(IsErrored));
-            });
+                    break;
+                case nameof(_connector.PrivacyPolicyDifferentVersion):
+                    OnPropertyChanged(nameof(PrivacyPolicyText));
+                    break;
+                case nameof(_connector.ClientExitedBadly):
+                    OnPropertyChanged(nameof(StatusText));
+                    OnPropertyChanged(nameof(IsErrored));
+                    break;
+            }
+        };
     }
 
     public float Progress
     {
         get
         {
-            if (_updaterProgress == null)
+            if (_updater.Progress == null)
             {
                 return 0;
             }
 
-            var (downloaded, total, _) = _updaterProgress.Value;
+            var (downloaded, total, _) = _updater.Progress.Value;
 
             return downloaded / (float)total;
         }
@@ -130,49 +123,54 @@ public class ConnectingViewModel : ViewModelBase
     {
         get
         {
-            if (_updaterProgress == null)
+            if (_updater.Progress == null)
             {
                 return "";
             }
 
-            var (downloaded, total, unit) = _updaterProgress.Value;
+            var (downloaded, total, unit) = _updater.Progress.Value;
 
             return unit switch
             {
                 Updater.ProgressUnit.Bytes => $"{Helpers.FormatBytes(downloaded)} / {Helpers.FormatBytes(total)}",
-                _ => $"{downloaded} / {total}"
+                // A count (of files). Say how much came in too, if we know.
+                _ => _updater.ProgressBytes is { } bytes
+                    ? $"{downloaded} / {total} ({Helpers.FormatBytes(bytes)})"
+                    : $"{downloaded} / {total}"
             };
         }
     }
 
-    public bool ProgressIndeterminate => _connectorStatus != Connector.ConnectionStatus.Updating
-                                         || _updaterProgress == null;
+    public bool ProgressIndeterminate
+        => _connector.Status != Updating
+           || _updater.Progress == null;
 
-    public bool ProgressBarVisible => _connectorStatus != Connector.ConnectionStatus.ClientExited &&
-                                      _connectorStatus != Connector.ConnectionStatus.ClientRunning &&
-                                      _connectorStatus != Connector.ConnectionStatus.ConnectionFailed &&
-                                      _connectorStatus != Connector.ConnectionStatus.UpdateError &&
-                                      _connectorStatus != Connector.ConnectionStatus.NotAContentBundle;
+    public bool ProgressBarVisible
+        => _connector.Status != ClientExited &&
+           _connector.Status != ClientRunning &&
+           _connector.Status != ConnectionFailed &&
+           _connector.Status != UpdateError &&
+           _connector.Status != NotAContentBundle;
 
-    public bool SpeedIndeterminate => _connectorStatus != Connector.ConnectionStatus.Updating || _updaterSpeed == null;
+    public bool SpeedIndeterminate => _connector.Status != Updating || _updater.Speed == null;
 
     public string SpeedText
     {
         get
         {
-            if (_updaterSpeed is not { } speed)
+            if (_updater.Speed is not { } speed)
                 return "";
 
             return $"{Helpers.FormatBytes(speed)}/s";
         }
     }
 
-    public string StatusText =>
-        _connectorStatus switch
+    public string StatusText
+        => _connector.Status switch
         {
-            Connector.ConnectionStatus.None => _loc.GetString("connecting-status-none") + _reasonSuffix,
-            Connector.ConnectionStatus.UpdateError => FormatUpdateError(),
-            Connector.ConnectionStatus.Updating => _loc.GetString("connecting-status-updating", ("status", _loc.GetString(_updaterStatus switch
+            None => _loc.GetString("connecting-status-none") + _reasonSuffix,
+            UpdateError => FormatUpdateError(),
+            Updating => _loc.GetString("connecting-status-updating", ("status", _loc.GetString(_updater.Status switch
             {
                 Updater.UpdateStatus.CheckingClientUpdate => "connecting-update-status-checking-client-update",
                 Updater.UpdateStatus.DownloadingEngineVersion => "connecting-update-status-downloading-engine",
@@ -189,11 +187,10 @@ public class ConnectingViewModel : ViewModelBase
                 Updater.UpdateStatus.LoadingContentBundle => "connecting-update-status-loading-content-bundle",
                 _ => "connecting-update-status-unknown"
             }))) + _reasonSuffix,
-            Connector.ConnectionStatus.Connecting => _loc.GetString("connecting-status-connecting") + _reasonSuffix,
-            Connector.ConnectionStatus.ConnectionFailed => _loc.GetString("connecting-status-connection-failed"),
-            Connector.ConnectionStatus.StartingClient => _loc.GetString("connecting-status-starting-client") + _reasonSuffix,
-            Connector.ConnectionStatus.NotAContentBundle => _loc.GetString("connecting-status-not-a-content-bundle"),
-            Connector.ConnectionStatus.ClientExited => _connector.ClientExitedBadly
+            Connecting => _loc.GetString("connecting-status-connecting") + _reasonSuffix,
+            StartingClient => _loc.GetString("connecting-status-starting-client") + _reasonSuffix,
+            NotAContentBundle => _loc.GetString("connecting-status-not-a-content-bundle"),
+            ClientExited => _connector.ClientExitedBadly
                 ? _loc.GetString("connecting-status-client-crashed")
                 : "",
             _ => ""
@@ -205,9 +202,34 @@ public class ConnectingViewModel : ViewModelBase
         {
             NoEngineForPlatformException => _loc.GetString("connecting-status-update-error-no-engine-for-platform"),
             NoModuleForPlatformException => _loc.GetString("connecting-status-update-error-no-module-for-platform"),
+            { } e => _loc.GetString("connecting-status-update-error", ("err", $"{e.GetType().Name}: {e.Message}")),
             _ => _loc.GetString("connecting-status-update-error",
-                ("err", _updater.UpdateException?.Message ?? _loc.GetString("connecting-status-update-error-unknown")))
+                ("err", _loc.GetString("connecting-status-update-error-unknown")))
         };
+    }
+
+    // The error code line for the current failure, including the exit code if the game exited.
+    private string GetErrorCodeText()
+    {
+        if (!IsErrored || _connector.FailureCode is not { } code)
+            return string.Empty;
+
+        if (_connector.ClientExitCode is not { } exitCode)
+        {
+            return _loc.GetString("error-code-label", ("code", code.ToString()))
+                   + "\n" + _loc.GetString("error-code-help");
+        }
+
+        if (!OperatingSystem.IsWindows() && exitCode is > 128 and <= 192)
+        {
+            return _loc.GetString("error-code-label-exit-signal",
+                       ("code", code.ToString()), ("exit", exitCode), ("signal", exitCode - 128))
+                   + "\n" + _loc.GetString("error-code-help");
+        }
+
+        return _loc.GetString("error-code-label-exit-code",
+                   ("code", code.ToString()), ("exit", exitCode))
+               + "\n" + _loc.GetString("error-code-help");
     }
 
     public string TitleText => _connectionType switch
@@ -217,7 +239,7 @@ public class ConnectingViewModel : ViewModelBase
         _ => ""
     };
 
-    public bool IsAskingPrivacyPolicy => _connectorStatus == Connector.ConnectionStatus.AwaitingPrivacyPolicyAcceptance;
+    public bool IsAskingPrivacyPolicy => _connector.Status == AwaitingPrivacyPolicyAcceptance;
 
     public string PrivacyPolicyText => _connector.PrivacyPolicyDifferentVersion
         ? _loc.GetString("connecting-privacy-policy-text-version-changed")
@@ -254,9 +276,27 @@ public class ConnectingViewModel : ViewModelBase
         _connector.LaunchContentBundle(file, _cancelSource.Token);
     }
 
-    public void ErrorDismissed()
+    /// <summary>
+    /// Replaces this screen with the regular error overlay (title, message, hint, code, OK button).
+    /// </summary>
+    private void ShowFailure()
     {
+        if (_failureShown)
+            return;
+
+        _failureShown = true;
+
+        var titleKey = _connectionType == ConnectionType.ContentBundle
+            ? "error-overlay-title-content-bundle-failed"
+            : "error-overlay-title-connect-failed";
+
+        // "Failed to connect to server!" would only repeat the title, so it can go away >:(
+        var message = StatusText;
+        var code = _connector.FailureCode ?? ErrorCodes.GenUnexpected;
+        var codeText = GetErrorCodeText();
+
         CloseOverlay();
+        _windowVm.ShowFailureOverlay(_loc.GetString(titleKey), message, code, codeText);
     }
 
     private void CloseOverlay()

@@ -42,7 +42,7 @@
     <TabItem Header="{loc:Loc tab-options-general-tab}">
       <ScrollViewer HorizontalScrollBarVisibility="Disabled">
         <DockPanel>
-          <Button Content="{loc:Loc tab-options-flip}" DockPanel.Dock="Bottom" HorizontalAlignment="Right" Name="Flip" />
+          <Button Content="{loc:Loc tab-options-flip}" DockPanel.Dock="Bottom" HorizontalAlignment="Right" Click="Flip" />
           <Button Name="ClearEnginesButton" Content="{loc:Loc tab-options-clear-engines}" DockPanel.Dock="Bottom"
                   HorizontalAlignment="Left" Click="ClearEnginesPressed" />
           <Button Name="ClearServerContentButton" Content="{loc:Loc tab-options-clear-content}" DockPanel.Dock="Bottom"
@@ -77,6 +77,11 @@
             <CheckBox VerticalAlignment="Center" Margin="4" IsChecked="{Binding OverrideAssets}" Content="{loc:Loc tab-options-seasonal-branding}" />
             <TextBlock VerticalAlignment="Center" TextWrapping="Wrap"
                        Text="{loc:Loc tab-options-seasonal-branding-desc}"
+                       Margin="8" />
+
+            <CheckBox VerticalAlignment="Center" Margin="4" IsChecked="{Binding PrefetchFavoriteServers}" Content="{loc:Loc tab-options-prefetch-favorites}" />
+            <TextBlock VerticalAlignment="Center" TextWrapping="Wrap"
+                       Text="{loc:Loc tab-options-prefetch-favorites-desc}"
                        Margin="8" />
 
             <Button Click="OpenHubSettings" Content="{loc:Loc tab-options-hub-settings}" Margin="4" HorizontalAlignment="Left" />
@@ -135,7 +140,7 @@
                       <TextBlock Text="{Binding Description}" IsVisible="{Binding HasDescription}" Opacity="0.65" TextWrapping="Wrap" />
                       <TextBlock Text="{Binding DirectoryName}" Classes="SubText" />
                     </StackPanel>
-                    <CheckBox Grid.Column="1" Content="{loc:Loc tab-resource-packs-enabled}" IsChecked="{Binding Enabled}" Checked="ResourcePackEnabledChanged" Unchecked="ResourcePackEnabledChanged" />
+                    <CheckBox Grid.Column="1" Content="{loc:Loc tab-resource-packs-enabled}" IsChecked="{Binding Enabled}" IsCheckedChanged="ResourcePackEnabledChanged" />
                     <StackPanel Grid.Column="1" Grid.Row="2" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
                       <Button Content="↑" Click="MoveResourcePackUp" />
                       <Button Content="↓" Click="MoveResourcePackDown" />
