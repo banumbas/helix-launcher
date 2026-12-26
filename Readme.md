@@ -1,7 +1,5 @@
 # SS14.Launcher
 
-discord: https://discord.gg/68WfqhBJx3
-
 # Лицензирование
 
 Исходный код лаунчера Space Station 14, унаследованный от upstream-проекта, сохраняет условия лицензии MIT - см. [LICENSE.txt](LICENSE.txt).
